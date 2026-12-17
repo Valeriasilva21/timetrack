@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap">
-  <link rel="stylesheet" href="/app.css?v=2">
+  <link rel="stylesheet" href="/app.css?v=4">
 </head>
 <body>
   <!-- Login -->
@@ -25,15 +25,24 @@
   <div id="shell" class="shell" hidden>
     <aside class="sidebar">
       <div class="brand"><span class="logo"></span>Timetrack</div>
-      <nav>
+      <nav aria-label="Principal">
         <a href="#/registro" data-route="registro"><span class="ico">⏱</span>Registro</a>
         <a href="#/proyectos" data-route="proyectos"><span class="ico">▦</span>Proyectos</a>
         <a href="#/reportes" data-route="reportes"><span class="ico">▤</span>Reportes</a>
         <a href="#/integraciones" data-route="integraciones"><span class="ico">⇄</span>Integraciones</a>
       </nav>
       <div class="sidebar-foot">
-        <div id="who" class="who"></div>
-        <button id="logout" class="btn ghost sm">Cerrar sesión</button>
+        <div class="user-card">
+          <span class="avatar" id="avatar" aria-hidden="true"></span>
+          <div class="user-meta">
+            <span class="user-name" id="who-name"></span>
+            <span class="user-email" id="who"></span>
+          </div>
+        </div>
+        <button id="logout" class="btn ghost sm logout" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l-5-5 5-5M5 12h11"/></svg>
+          <span>Cerrar sesión</span>
+        </button>
       </div>
     </aside>
     <main id="view" class="view" tabindex="-1"></main>
@@ -41,7 +50,8 @@
 
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <dialog id="modal" class="modal"></dialog>
+  <datalist id="providers"><option value="tiquera"><option value="tareas"><option value="jira"><option value="linear"></datalist>
 
-  <script type="module" src="/app.js?v=2"></script>
+  <script type="module" src="/app.js?v=4"></script>
 </body>
 </html>

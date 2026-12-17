@@ -2,6 +2,17 @@
 
 const SUPABASE_JS = "https://esm.sh/@supabase/supabase-js@2.45.4";
 const $ = (sel, root = document) => root.querySelector(sel);
+const svg = (d, extra = "") => `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
+const ICON = {
+  play: svg('<path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none"/>'),
+  stop: svg('<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>'),
+  edit: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  logout: svg('<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l-5-5 5-5M5 12h11"/>'),
+  ticket: svg('<path d="M3 8a2 2 0 0 0 2-2h14a2 2 0 0 0 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 0-2 2H5a2 2 0 0 0-2-2v-2a2 2 0 0 0 0-4z"/>', 'width="12" height="12"'),
+  task: svg('<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/>', 'width="12" height="12"'),
+  link: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>', 'width="12" height="12"'),
+};
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 const state = {
@@ -18,10 +29,18 @@ const state = {
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad = (n) => String(n).padStart(2, "0");
 
+// Durations: "< 1 min" for anything under a minute (but not zero), else "2 h 05 min".
+// fmtExact goes in title attributes so the exact value is one hover away.
 function fmtHM(sec) {
   sec = Math.max(0, Math.round(sec || 0));
+  if (sec > 0 && sec < 60) return "< 1 min";
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
   return h ? `${h} h ${pad(m)} min` : `${m} min`;
+}
+function fmtExact(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return [h && `${h} h`, (h || m) && `${m} min`, `${s} s`].filter(Boolean).join(" ");
 }
 function fmtClock(sec) {
   sec = Math.max(0, Math.floor(sec));
@@ -198,7 +217,12 @@ async function enterApp() {
   $("#login").hidden = true;
   $("#login-error").hidden = true;
   $("#shell").hidden = false;
-  $("#who").textContent = state.me.email || shortId(state.me.user_id);
+  const email = state.me.email || shortId(state.me.user_id);
+  const name = email.split("@")[0].replace(/[._-]+/g, " ");
+  $("#who").textContent = email;
+  $("#who").title = email;
+  $("#who-name").textContent = name[0].toUpperCase() + name.slice(1);
+  $("#avatar").textContent = name[0].toUpperCase();
   if (!location.hash) location.hash = "#/registro";
   route();
 }
@@ -249,24 +273,37 @@ const closeModal = () => $("#modal").close();
 
 // ------------------------------------------------------------------ refs widgets
 const KIND_LABEL = { task: "Tarea", ticket: "Ticket", other: "Otro" };
+
+// One badge style per kind: ticket = amber, task = indigo, other = grey.
+// The ID is always visible; the title is truncated with an ellipsis and the
+// full description lives in the tooltip and the accessible name.
 function refChip(ref, removable = false) {
-  const text = `${ref.external_id}${ref.title ? " · " + ref.title : ""}`;
-  const inner = `${ref.kind === "ticket" ? "🎫" : ref.kind === "task" ? "✓" : "#"} ${esc(text)}`;
-  const x = removable ? `<span class="x" data-remove-ref="${ref.id}" title="Quitar">✕</span>` : "";
-  const title = `${esc(ref.provider)} · ${KIND_LABEL[ref.kind] || ref.kind}`;
+  const kind = KIND_LABEL[ref.kind] ? ref.kind : "other";
+  const full = `${KIND_LABEL[kind]} ${ref.external_id}${ref.title ? " · " + ref.title : ""} (${ref.provider})`;
+  const icon = kind === "ticket" ? ICON.ticket : kind === "task" ? ICON.task : ICON.link;
+  const inner = `${icon}<span class="ref-id">${esc(ref.external_id)}</span>${ref.title ? `<span class="ref-title">${esc(ref.title)}</span>` : ""}`;
+  const x = removable ? `<button type="button" class="ref-x" data-remove-ref="${ref.id}" aria-label="Quitar ${esc(full)}">✕</button>` : "";
   return ref.url
-    ? `<a class="chip ${ref.kind}" href="${esc(ref.url)}" target="_blank" rel="noopener" title="${title}">${inner}${x}</a>`
-    : `<span class="chip ${ref.kind}" title="${title}">${inner}${x}</span>`;
+    ? `<span class="ref ref-${kind}"><a href="${esc(ref.url)}" target="_blank" rel="noopener" title="${esc(full)}" aria-label="${esc(full)}">${inner}</a>${x}</span>`
+    : `<span class="ref ref-${kind}" title="${esc(full)}" aria-label="${esc(full)}">${inner}${x}</span>`;
+}
+
+// Fields for linking a task/ticket. Every field has a real (visually hidden) label.
+let refSeq = 0;
+function refFields(prefix = "") {
+  const id = `rf${++refSeq}`;
+  return `
+    <label class="sr-only" for="${id}k">Tipo</label>
+    <select id="${id}k" name="${prefix}kind" class="f-kind"><option value="ticket">Ticket</option><option value="task">Tarea</option><option value="other">Otro</option></select>
+    <label class="sr-only" for="${id}p">Sistema</label>
+    <input id="${id}p" class="f-provider" name="${prefix}provider" placeholder="Sistema (tiquera)" list="providers">
+    <label class="sr-only" for="${id}i">ID</label>
+    <input id="${id}i" class="f-id" name="${prefix}external_id" placeholder="ID (TCK-42)">
+    <label class="sr-only" for="${id}t">Título</label>
+    <input id="${id}t" class="f-title" name="${prefix}title" placeholder="Título (opcional)">`;
 }
 function refInputs(prefix = "") {
-  return `
-    <div class="ref-inputs">
-      <select name="${prefix}kind" aria-label="Tipo"><option value="ticket">Ticket</option><option value="task">Tarea</option><option value="other">Otro</option></select>
-      <input class="provider" name="${prefix}provider" placeholder="Sistema" list="providers" aria-label="Sistema (p. ej. tiquera)">
-      <input class="extid" name="${prefix}external_id" placeholder="ID (TCK-42)" aria-label="ID externo">
-      <input class="reftitle" name="${prefix}title" placeholder="Título (opcional)" aria-label="Título">
-    </div>
-    <datalist id="providers"><option value="tiquera"><option value="tareas"><option value="jira"><option value="linear"></datalist>`;
+  return `<div class="ref-inputs">${refFields(prefix)}</div>`;
 }
 function readRef(form, prefix = "") {
   const v = (n) => (form.elements[prefix + n]?.value || "").trim();
@@ -278,6 +315,8 @@ function readRef(form, prefix = "") {
 }
 
 // ================================================================== REGISTRO
+const reg = { dayBase: new Map(), todayBase: 0, weekBase: 0, weekStart: null };
+
 async function viewRegistro(root) {
   const since = new Date(); since.setDate(since.getDate() - 13); since.setHours(0, 0, 0, 0);
   const [, running, list] = await Promise.all([
@@ -287,44 +326,85 @@ async function viewRegistro(root) {
   ]);
   state.running = running;
   const entries = list.items;
-  const weekStart = startOfWeek(new Date());
-  const todayKey = dateInput(new Date());
-  const sum = (arr) => arr.reduce((s, e) => s + elapsed(e), 0);
-  const todaySec = sum(entries.filter((e) => dayKey(e.started_at) === todayKey));
-  const weekSec = sum(entries.filter((e) => new Date(e.started_at) >= weekStart));
-  const weekBill = sum(entries.filter((e) => e.billable && new Date(e.started_at) >= weekStart));
+
+  // One source of truth for every total on the page: completed entries are summed
+  // once per local day, and the running timer is added live on top. "Hoy" in the
+  // cards and the "Hoy" day header therefore always show the same number.
+  const now = new Date();
+  const todayKey = dateInput(now);
+  reg.weekStart = startOfWeek(now);
+  const lastWeekStart = new Date(reg.weekStart); lastWeekStart.setDate(lastWeekStart.getDate() - 7);
+  reg.dayBase = new Map();
+  reg.todayBase = 0; reg.weekBase = 0;
+  let weekBill = 0, lastWeek = 0, todayCount = 0;
+  for (const e of entries) {
+    const k = dayKey(e.started_at);
+    const start = new Date(e.started_at);
+    if (k === todayKey) todayCount++;
+    if (e.is_running) continue;
+    const s = e.duration_seconds;
+    reg.dayBase.set(k, (reg.dayBase.get(k) || 0) + s);
+    if (k === todayKey) reg.todayBase += s;
+    if (start >= reg.weekStart) { reg.weekBase += s; if (e.billable) weekBill += s; }
+    else if (start >= lastWeekStart) lastWeek += s;
+  }
+  const runSec = running ? elapsed(running) : 0;
+  const runToday = running && dayKey(running.started_at) === todayKey;
+  const runWeek = running && new Date(running.started_at) >= reg.weekStart;
+  const todaySec = reg.todayBase + (runToday ? runSec : 0);
+  const weekSec = reg.weekBase + (runWeek ? runSec : 0);
+  const billBase = weekSec || 1;
+  if (running?.billable && runWeek) weekBill += runSec;
+  const billPct = weekSec ? Math.round((weekBill / billBase) * 100) : 0;
 
   root.innerHTML = `
     <div class="page-head">
       <h1>Registro de horas</h1>
-      <button class="btn secondary" id="add-manual">+ Agregar registro manual</button>
+      <button class="btn secondary" id="add-manual" type="button">${ICON.plus}<span>Registro manual</span></button>
     </div>
     ${state.projects.length ? timerPanel(running) : `
       <div class="panel empty-state">Primero crea un proyecto para empezar a registrar horas.<br><br>
       <a class="btn" href="#/proyectos">Crear proyecto</a></div>`}
-    <div class="stats">
-      <div class="stat"><div class="label">Hoy</div><div class="value num" id="stat-today">${fmtHM(todaySec)}</div></div>
-      <div class="stat"><div class="label">Esta semana</div><div class="value num" id="stat-week">${fmtHM(weekSec)}</div></div>
-      <div class="stat"><div class="label">Facturable esta semana</div><div class="value num">${fmtHM(weekBill)}</div></div>
-    </div>
+    <section class="stats" aria-label="Resumen">
+      <div class="stat">
+        <div class="label">Hoy</div>
+        <div class="value num" id="stat-today" title="${fmtExact(todaySec)}">${fmtHM(todaySec)}</div>
+        <div class="sub">${todayCount ? `${todayCount} ${todayCount === 1 ? "registro" : "registros"}` : "Sin registros aún"}</div>
+      </div>
+      <div class="stat">
+        <div class="label">Esta semana</div>
+        <div class="value num" id="stat-week" title="${fmtExact(weekSec)}">${fmtHM(weekSec)}</div>
+        <div class="sub">Semana pasada: <span class="num">${fmtHM(lastWeek)}</span></div>
+      </div>
+      <div class="stat">
+        <div class="label">Facturable esta semana</div>
+        <div class="value num" title="${fmtExact(weekBill)}">${fmtHM(weekBill)}</div>
+        <div class="sub"><span class="num">${billPct}%</span> del total semanal</div>
+        <div class="meter" role="meter" aria-label="Porcentaje facturable" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${billPct}"><span style="width:${billPct}%"></span></div>
+      </div>
+    </section>
     <div id="entries">${entriesHtml(entries)}</div>
     ${list.total > entries.length ? `<p class="muted">Mostrando los ${entries.length} registros más recientes de las últimas 2 semanas.</p>` : ""}`;
 
   $("#add-manual").onclick = () => state.projects.length ? entryModal(null) : toast("Crea un proyecto primero", "err");
   bindTimer(root);
   bindEntries(root, entries);
+  tickRegistro();
+  state.tick = setInterval(tickRegistro, 1000);
+}
 
-  // live clock
-  state.tick = setInterval(() => {
-    if (!state.running) return;
-    const secs = elapsed(state.running);
-    const clock = $("#clock");
-    if (clock) clock.textContent = fmtClock(secs);
-    const live = $(`[data-live="${state.running.id}"]`);
-    if (live) live.textContent = fmtHM(secs);
-    document.title = `${fmtClock(secs)} · Timetrack`;
-  }, 1000);
-  if (!running) document.title = "Timetrack · Registro de horas";
+function tickRegistro() {
+  const r = state.running;
+  if (!r) { document.title = "Timetrack · Registro de horas"; return; }
+  const secs = elapsed(r);
+  const k = dayKey(r.started_at);
+  const set = (sel, v) => { const el = $(sel); if (el) el.textContent = v; };
+  set("#clock", fmtClock(secs));
+  set(`[data-live="${r.id}"]`, fmtHM(secs));
+  set(`[data-day-total="${k}"]`, fmtHM((reg.dayBase.get(k) || 0) + secs));
+  if (k === dateInput(new Date())) set("#stat-today", fmtHM(reg.todayBase + secs));
+  if (new Date(r.started_at) >= reg.weekStart) set("#stat-week", fmtHM(reg.weekBase + secs));
+  document.title = `${fmtClock(secs)} · Timetrack`;
 }
 
 function startOfWeek(d) {
@@ -334,25 +414,41 @@ function startOfWeek(d) {
 
 function timerPanel(running) {
   const r = running;
-  const disabled = r ? "disabled" : "";
+  const projectId = r?.project_id || localStorage.getItem("tt_last_project") || state.projects[0]?.id;
+  const color = projectById(projectId)?.color || state.projects[0]?.color || "#98a2b3";
   return `
-    <form class="panel" id="timer-form" autocomplete="off">
+    <form class="panel timer ${r ? "is-running" : ""}" id="timer-form" autocomplete="off" aria-label="Temporizador">
       <div class="timerbar">
-        <input class="desc" name="description" placeholder="¿En qué estás trabajando?" value="${esc(r?.description || "")}" ${disabled} maxlength="2000">
-        <select name="project_id" aria-label="Proyecto" ${disabled}>${projectOptions(r?.project_id || localStorage.getItem("tt_last_project"))}</select>
-        <div class="timer-clock ${r ? "running" : ""}" id="clock">${fmtClock(r ? elapsed(r) : 0)}</div>
-        ${r ? `<button class="btn big stop" type="submit">■ Detener</button>` : `<button class="btn big" type="submit">▶ Iniciar</button>`}
+        <label class="sr-only" for="t-desc">Descripción de la tarea</label>
+        <input id="t-desc" class="desc" name="description" placeholder="¿En qué estás trabajando?"
+               value="${esc(r?.description || "")}" ${r ? "disabled" : ""} maxlength="2000">
+        <div class="proj-select">
+          <span class="dot" id="t-dot" style="background:${esc(color)}" aria-hidden="true"></span>
+          <label class="sr-only" for="t-proj">Proyecto</label>
+          <select id="t-proj" name="project_id" ${r ? "disabled" : ""}>${projectOptions(projectId)}</select>
+        </div>
+        <div class="timer-clock num" id="clock" role="timer" aria-label="Tiempo transcurrido">${fmtClock(r ? elapsed(r) : 0)}</div>
+        ${r
+          ? `<button class="btn big stop" type="submit">${ICON.stop}<span>Detener</span></button>`
+          : `<button class="btn big" type="submit">${ICON.play}<span>Iniciar</span></button>`}
       </div>
       <div class="timer-extra">
         ${r ? `
-          <span class="muted">En marcha desde las ${fmtTime(r.started_at)}</span>
-          ${r.billable ? `<span class="chip money">$ Facturable</span>` : ""}
-          ${r.external_refs.map((x) => refChip(x)).join(" ")}
-          <button class="btn ghost sm" type="button" data-edit="${r.id}">Editar</button>`
+          <span class="status-dot" aria-hidden="true"></span>
+          <span class="muted">En marcha desde las <b class="num">${fmtTime(r.started_at)}</b></span>
+          ${r.billable ? `<span class="bill on" title="Facturable">$<span class="sr-only"> facturable</span></span>` : ""}
+          ${r.external_refs.map((x) => refChip(x)).join("")}
+          <button class="btn ghost sm push-right" type="button" data-edit="${r.id}">${ICON.edit}<span>Editar</span></button>`
         : `
-          <label class="check"><input type="checkbox" name="billable"> Facturable</label>
-          <span class="muted">Vincular a:</span>
-          ${refInputs()}`}
+          <label class="switch">
+            <input type="checkbox" name="billable" role="switch">
+            <span class="track" aria-hidden="true"></span>Facturable
+          </label>
+          <span class="vsep" aria-hidden="true"></span>
+          <fieldset class="link-group">
+            <legend>Vincular a</legend>
+            ${refFields()}
+          </fieldset>`}
       </div>
     </form>`;
 }
@@ -360,17 +456,21 @@ function timerPanel(running) {
 function bindTimer(root) {
   const form = $("#timer-form", root);
   if (!form) return;
+  const sel = form.elements.project_id;
+  if (sel) sel.onchange = () => { $("#t-dot").style.background = projectById(sel.value)?.color || "#98a2b3"; };
+  $$("[data-edit]", form).forEach((b) => b.onclick = () => entryModal(state.running));
   form.onsubmit = async (e) => {
     e.preventDefault();
     const btn = $("button[type=submit]", form);
     btn.disabled = true;
     try {
       if (state.running) {
-        await attempt(() => api("POST", "/v1/timer/stop", {}), "Tiempo registrado");
+        const done = await attempt(() => api("POST", "/v1/timer/stop", {}));
+        toast(`Tiempo registrado: ${fmtHM(done.duration_seconds)}`);
       } else {
         const ref = readRef(form);
         const body = {
-          project_id: form.elements.project_id.value,
+          project_id: sel.value,
           description: form.elements.description.value.trim() || null,
           billable: form.elements.billable.checked,
           external_refs: ref ? [ref] : [],
@@ -391,40 +491,61 @@ function entriesHtml(entries) {
     if (!byDay.has(k)) byDay.set(k, []);
     byDay.get(k).push(e);
   }
-  return [...byDay].map(([k, list]) => `
-    <div class="panel flush day">
-      <div class="day-head"><span>${esc(dayLabel(k))}</span><span class="num">${fmtHM(list.reduce((s, e) => s + elapsed(e), 0))}</span></div>
-      ${list.map(entryRow).join("")}
-    </div>`).join("");
+  return [...byDay].map(([k, list]) => {
+    const total = (reg.dayBase.get(k) || 0) + list.filter((e) => e.is_running).reduce((s, e) => s + elapsed(e), 0);
+    return `
+    <section class="panel flush day" aria-label="${esc(dayLabel(k))}">
+      <header class="day-head"><h3>${esc(dayLabel(k))}</h3><span class="num" data-day-total="${k}">${fmtHM(total)}</span></header>
+      <ul class="entries">${list.map(entryRow).join("")}</ul>
+    </section>`;
+  }).join("");
 }
 
 function entryRow(e) {
   const p = projectById(e.project_id);
   const mine = e.user_id === state.me.user_id;
+  const secs = elapsed(e);
   return `
-    <div class="entry ${e.is_running ? "running" : ""}">
-      <div style="min-width:0">
-        <div class="desc ${e.description ? "" : "empty"}">${esc(e.description || "Sin descripción")}</div>
+    <li class="entry ${e.is_running ? "running" : ""}">
+      <div class="entry-main">
+        <div class="desc ${e.description ? "" : "empty"}" title="${esc(e.description || "")}">${esc(e.description || "Sin descripción")}</div>
         <div class="meta">
-          <span class="proj"><span class="dot" style="background:${esc(p?.color || "#98a2b3")}"></span>${esc(p?.name || "Proyecto")}</span>
-          ${e.billable ? `<span class="chip money">$</span>` : ""}
-          ${e.is_running ? `<span class="chip live">En marcha</span>` : ""}
+          <span class="proj"><span class="dot" style="background:${esc(p?.color || "#98a2b3")}" aria-hidden="true"></span>${esc(p?.name || "Proyecto archivado")}</span>
           ${e.external_refs.map((r) => refChip(r)).join("")}
+          ${e.is_running ? `<span class="chip live">En marcha</span>` : ""}
           ${mine ? "" : `<span class="chip">${esc(userLabel(e.user_id))}</span>`}
         </div>
       </div>
-      <span></span>
+      <span class="bill ${e.billable ? "on" : ""}" ${e.billable ? `title="Facturable"` : `aria-hidden="true"`}>${e.billable ? `$<span class="sr-only"> facturable</span>` : ""}</span>
       <div class="range num">${fmtTime(e.started_at)} – ${e.ended_at ? fmtTime(e.ended_at) : "ahora"}</div>
-      <div class="dur num" ${e.is_running ? `data-live="${e.id}"` : ""}>${fmtHM(elapsed(e))}</div>
-      <div>${mine ? `<button class="icon-btn" data-edit="${e.id}" title="Editar">✎</button>` : ""}</div>
-    </div>`;
+      <div class="dur num" title="${fmtExact(secs)}" ${e.is_running ? `data-live="${e.id}"` : ""}>${fmtHM(secs)}</div>
+      <div class="actions">
+        ${mine && !e.is_running && p ? `<button class="icon-btn" type="button" data-continue="${e.id}" aria-label="Continuar: ${esc(e.description || "registro sin descripción")}" title="Continuar esta tarea">${ICON.play}</button>` : ""}
+        ${mine ? `<button class="icon-btn" type="button" data-edit="${e.id}" aria-label="Editar registro" title="Editar">${ICON.edit}</button>` : ""}
+      </div>
+    </li>`;
 }
 
 function bindEntries(root, entries) {
-  $$("[data-edit]", root).forEach((b) => b.onclick = () => {
-    const e = entries.find((x) => x.id === b.dataset.edit) || state.running;
-    entryModal(e);
+  $$("#entries [data-edit]", root).forEach((b) => b.onclick = () => entryModal(entries.find((x) => x.id === b.dataset.edit)));
+  $$("#entries [data-continue]", root).forEach((b) => b.onclick = async () => {
+    b.disabled = true;
+    try { await continueEntry(entries.find((x) => x.id === b.dataset.continue)); route(); }
+    catch { b.disabled = false; }
   });
+}
+
+// Start a new timer with the same project, description, billable flag and links.
+// If another timer is running it is stopped first, so one click is enough.
+async function continueEntry(e) {
+  const refs = e.external_refs.map(({ provider, kind, external_id, url, title }) =>
+    ({ provider, kind, external_id, ...(url ? { url } : {}), ...(title ? { title } : {}) }));
+  if (state.running) await attempt(() => api("POST", "/v1/timer/stop", {}));
+  await attempt(() => api("POST", "/v1/timer/start", {
+    project_id: e.project_id, description: e.description, billable: e.billable, external_refs: refs,
+  }));
+  localStorage.setItem("tt_last_project", e.project_id);
+  toast(`Continuando: ${e.description || "registro sin descripción"}`);
 }
 
 // create (entry = null) or edit an entry
@@ -494,7 +615,7 @@ function entryModal(entry) {
     ev.preventDefault(); ev.stopPropagation();
     try {
       await attempt(() => api("DELETE", `/v1/time-entries/${entry.id}/external-refs/${x.dataset.removeRef}`), "Vínculo quitado");
-      x.closest(".chip").remove();
+      x.closest(".ref").remove();
       entry.external_refs = entry.external_refs.filter((r) => r.id !== x.dataset.removeRef);
     } catch { /* shown */ }
   });
@@ -715,7 +836,7 @@ async function viewIntegraciones(root) {
 
     <form class="panel" id="lookup" autocomplete="off">
       <h2>Tiempo invertido en una tarea o ticket</h2>
-      <div class="row">${refInputs("l_").replace('placeholder="Título (opcional)"', 'placeholder="" hidden')}<button class="btn">Consultar</button></div>
+      <div class="row">${refInputs("l_").replace(/<label class="sr-only" for="\w+t">Título<\/label>\s*<input[^>]*f-title[^>]*>/, "")}<button class="btn">Consultar</button></div>
       <div id="lookup-out" style="margin-top:12px"></div>
     </form>
 
