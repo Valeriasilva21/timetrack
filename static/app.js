@@ -1,4 +1,7 @@
-// Timetrack web UI. Plain ES modules, no build step. Talks only to this API.
+// Timetrack web UI. Plain ES modules, no build step. Talks directly to Supabase
+// (see data.js); access rules are enforced by RLS in the database.
+import { CONFIG } from "./config.js";
+import { ApiError, createBackend } from "./data.js";
 
 const SUPABASE_JS = "https://esm.sh/@supabase/supabase-js@2.120.1";
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -16,9 +19,8 @@ const ICON = {
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 const state = {
-  config: null,
-  sb: null,            // Supabase client (supabase mode)
-  token: null,         // access token (demo mode)
+  sb: null,            // Supabase client
+  call: null,          // data layer bound to the signed-in user
   me: null,
   projects: [],
   running: null,
@@ -85,59 +87,32 @@ async function copy(text) {
   catch { toast("No se pudo copiar; selecciónalo manualmente", "err"); }
 }
 
-// ------------------------------------------------------------------ API
-class ApiError extends Error {
-  constructor(status, body) {
-    super(body?.error?.message || `Error ${status}`);
-    this.status = status;
-    this.code = body?.error?.code;
-    this.details = body?.error?.details;
-  }
-}
+// ------------------------------------------------------------------ API (Supabase)
+// Invitation and password-recovery links land here with tokens in the URL hash.
+// Read the link type before supabase-js consumes and clears the hash.
+const AUTH_LINK_TYPE = new URLSearchParams(location.hash.slice(1)).get("type");
 
 const MESSAGES = {
   time_overlap: "Ese horario se cruza con otro registro tuyo.",
   timer_running: "Ya tienes un temporizador en marcha.",
-  project_archived: "El proyecto está archivado.",
   no_timer: "No hay ningún temporizador en marcha.",
   token_expired: "Tu sesión expiró. Vuelve a entrar.",
 };
 function errorText(err) {
-  if (err instanceof ApiError) {
-    if (MESSAGES[err.code]) return MESSAGES[err.code];
-    if (err.code === "validation_error" && Array.isArray(err.details) && err.details[0]) {
-      const d = err.details[0];
-      return `Dato no válido (${d.loc.filter((x) => x !== "body").join(".")}): ${d.msg}`;
-    }
-  }
-  return err.message || "Algo salió mal";
-}
-
-async function getToken() {
-  if (state.sb) {
-    const { data } = await state.sb.auth.getSession();
-    return data.session?.access_token || null;
-  }
-  return state.token;
+  if (err instanceof ApiError && MESSAGES[err.code]) return MESSAGES[err.code];
+  return err?.message || "Algo salió mal";
 }
 
 async function api(method, path, body) {
-  const headers = { Accept: "application/json" };
-  const token = await getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
-  if (body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  if (res.status === 204) return null;
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    const err = new ApiError(res.status, data);
-    if (res.status === 401 && path !== "/v1/demo/token") {
+  try {
+    return await state.call(method, path, body);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
       await logout(false);
       toast(errorText(err), "err");
     }
     throw err;
   }
-  return data;
 }
 
 // run an action and report errors
@@ -154,15 +129,24 @@ async function attempt(fn, okMsg) {
 
 // ------------------------------------------------------------------ auth
 async function boot() {
-  state.config = await fetch("/v1/public-config").then((r) => r.json());
-  if (state.config.auth_mode === "supabase") {
-    const { createClient } = await import(SUPABASE_JS);
-    state.sb = createClient(state.config.supabase_url, state.config.supabase_publishable_key);
-    state.sb.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") showLogin(); });
-  } else if (state.config.auth_mode === "demo") {
-    state.token = sessionStorage.getItem("tt_demo_token");
+  if (!CONFIG?.supabaseUrl || !CONFIG?.supabaseKey) {
+    $("#login").hidden = false;
+    $("#login-body").innerHTML = `<p class="demo-note">Falta la configuración de Supabase en <code>config.js</code>.</p>`;
+    return;
   }
-  if (await getToken()) {
+  const { createClient } = await import(SUPABASE_JS);
+  state.sb = createClient(CONFIG.supabaseUrl, CONFIG.supabaseKey, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+  });
+  state.sb.auth.onAuthStateChange((event) => {
+    if (event === "SIGNED_OUT") showLogin();
+    if (event === "PASSWORD_RECOVERY") showSetPassword("Elige tu nueva contraseña");
+  });
+  const { data } = await state.sb.auth.getSession();
+  if (data.session && (AUTH_LINK_TYPE === "invite" || AUTH_LINK_TYPE === "recovery")) {
+    return showSetPassword(AUTH_LINK_TYPE === "invite" ? "Bienvenida/o. Elige tu contraseña para entrar" : "Elige tu nueva contraseña");
+  }
+  if (data.session) {
     try { return await enterApp(); } catch { /* fall through to login */ }
   }
   showLogin();
@@ -171,41 +155,56 @@ async function boot() {
 function showLogin() {
   $("#shell").hidden = true;
   $("#login").hidden = false;
-  const body = $("#login-body");
-  const mode = state.config.auth_mode;
-  if (mode === "demo") {
-    body.innerHTML = `
-      <div class="demo-users">
-        ${state.config.demo_users.map((u) => `
-          <button class="btn ${u.key === "demo" ? "" : "secondary"}" data-demo="${esc(u.key)}">Entrar como ${esc(u.name)}</button>`).join("")}
-      </div>
-      <div class="demo-note"><b>Modo demo.</b> Datos de ejemplo en una base local. Con Supabase configurado, aquí aparecerá el inicio de sesión con correo y contraseña.</div>`;
-    $$("[data-demo]", body).forEach((b) => b.onclick = async () => {
-      try {
-        const r = await api("POST", "/v1/demo/token", { user: b.dataset.demo });
-        state.token = r.access_token;
-        sessionStorage.setItem("tt_demo_token", r.access_token);
-        await enterApp();
-      } catch (err) { showLoginError(errorText(err)); }
-    });
-  } else if (mode === "supabase") {
-    body.innerHTML = `
-      <form id="login-form">
-        <label class="field">Correo<input type="email" name="email" required autocomplete="username"></label>
-        <label class="field">Contraseña<input type="password" name="password" required autocomplete="current-password"></label>
-        <button class="btn big" type="submit">Entrar</button>
-      </form>`;
-    $("#login-form").onsubmit = async (e) => {
-      e.preventDefault();
-      const f = new FormData(e.target);
-      const { error } = await state.sb.auth.signInWithPassword({ email: f.get("email"), password: f.get("password") });
-      if (error) return showLoginError(error.message === "Invalid login credentials" ? "Correo o contraseña incorrectos" : error.message);
-      try { await enterApp(); } catch (err) { showLoginError(errorText(err)); }
-    };
-  } else {
-    body.innerHTML = `<p class="demo-note">El inicio de sesión no está configurado. Define <code>SUPABASE_URL</code> y <code>SUPABASE_PUBLISHABLE_KEY</code> en el servidor, o arranca el modo demo.</p>`;
-  }
+  $("#login-error").hidden = true;
+  $("#login-body").innerHTML = `
+    <form id="login-form">
+      <label class="field">Correo<input type="email" name="email" required autocomplete="username"></label>
+      <label class="field">Contraseña<input type="password" name="password" required autocomplete="current-password"></label>
+      <button class="btn big" type="submit">Entrar</button>
+      <button class="btn ghost sm" type="button" id="forgot">¿Olvidaste tu contraseña?</button>
+    </form>`;
+  $("#login-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const btn = $("button[type=submit]", e.target);
+    btn.disabled = true;
+    const { error } = await state.sb.auth.signInWithPassword({ email: f.get("email"), password: f.get("password") });
+    btn.disabled = false;
+    if (error) return showLoginError(error.message === "Invalid login credentials" ? "Correo o contraseña incorrectos" : error.message);
+    try { await enterApp(); } catch (err) { showLoginError(errorText(err)); }
+  };
+  $("#forgot").onclick = async () => {
+    const email = $("#login-form").elements.email.value.trim();
+    if (!email) return showLoginError("Escribe tu correo arriba y vuelve a pulsar.");
+    const { error } = await state.sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    if (error) return showLoginError(error.message);
+    toast("Si el correo existe, te llegará un enlace para cambiar la contraseña.");
+  };
 }
+
+function showSetPassword(title) {
+  $("#shell").hidden = true;
+  $("#login").hidden = false;
+  $("#login-error").hidden = true;
+  $("#login-body").innerHTML = `
+    <form id="pw-form">
+      <p style="margin:0">${esc(title)}</p>
+      <label class="field">Nueva contraseña<input type="password" name="pw" required minlength="8" autocomplete="new-password"></label>
+      <label class="field">Repítela<input type="password" name="pw2" required minlength="8" autocomplete="new-password"></label>
+      <button class="btn big" type="submit">Guardar y entrar</button>
+    </form>`;
+  $("#pw-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target.elements;
+    if (f.pw.value !== f.pw2.value) return showLoginError("Las contraseñas no coinciden");
+    const { error } = await state.sb.auth.updateUser({ password: f.pw.value });
+    if (error) return showLoginError(error.message);
+    history.replaceState(null, "", location.pathname + "#/registro");
+    toast("Contraseña guardada");
+    try { await enterApp(); } catch (err) { showLoginError(errorText(err)); }
+  };
+}
+
 function showLoginError(msg) {
   const el = $("#login-error");
   el.textContent = msg;
@@ -213,7 +212,10 @@ function showLoginError(msg) {
 }
 
 async function enterApp() {
-  state.me = await api("GET", "/v1/me");
+  const { data, error } = await state.sb.auth.getUser();
+  if (error || !data.user) throw new ApiError(401, "token_expired", "Tu sesión expiró. Vuelve a entrar.");
+  state.me = { user_id: data.user.id, email: data.user.email, auth_method: "jwt" };
+  state.call = createBackend(state.sb, data.user.id);
   $("#login").hidden = true;
   $("#login-error").hidden = true;
   $("#shell").hidden = false;
@@ -223,16 +225,15 @@ async function enterApp() {
   $("#who").title = email;
   $("#who-name").textContent = name[0].toUpperCase() + name.slice(1);
   $("#avatar").textContent = name[0].toUpperCase();
-  if (!location.hash) location.hash = "#/registro";
+  if (!/^#\/\w+/.test(location.hash)) history.replaceState(null, "", location.pathname + "#/registro");
   route();
 }
 
 async function logout(callServer = true) {
   clearInterval(state.tick);
-  if (state.sb && callServer) await state.sb.auth.signOut();
-  state.token = null;
+  if (callServer) await state.sb.auth.signOut();
   state.me = null;
-  sessionStorage.removeItem("tt_demo_token");
+  state.call = null;
   showLogin();
 }
 $("#logout").onclick = () => logout(true);
@@ -803,7 +804,7 @@ async function viewReportes(root) {
           </div>`).join("")}`
         : `<div class="empty-state">No hay horas registradas en este periodo.</div>`}
     </div>
-    <p class="muted" style="font-size:12px">Los días se cuentan en hora UTC. Un registro vinculado a varias tareas suma en cada una.</p>`;
+    <p class="muted" style="font-size:12px">Los días se cuentan en tu hora local. Un registro vinculado a varias tareas suma en cada una.</p>`;
 
   $$("[data-preset]", root).forEach((b) => b.onclick = () => { rs.preset = b.dataset.preset; route(); });
   $$("[data-group]", root).forEach((b) => b.onclick = () => { rs.group = b.dataset.group; route(); });
@@ -822,17 +823,10 @@ async function viewReportes(root) {
 }
 
 // ================================================================== INTEGRACIONES
-const EVENTS = [
-  ["time_entry.created", "Registro creado"], ["time_entry.updated", "Registro modificado"], ["time_entry.deleted", "Registro eliminado"],
-  ["timer.started", "Temporizador iniciado"], ["timer.stopped", "Temporizador detenido"],
-];
-
 async function viewIntegraciones(root) {
-  const jwtOnly = state.me.auth_method === "jwt";
-  const [keys, hooks] = jwtOnly ? await Promise.all([api("GET", "/v1/api-keys"), api("GET", "/v1/webhooks")]) : [[], []];
   root.innerHTML = `
     <div class="page-head"><h1>Integraciones</h1></div>
-    <p class="muted" style="margin-top:-10px;margin-bottom:20px">Conecta tu gestor de tareas y tu tiquera: llaman a esta API con una API key, y reciben avisos por webhook.</p>
+    <p class="muted" style="margin-top:-10px;margin-bottom:20px">Cada registro puede vincularse a una tarea o un ticket de otro sistema. Aquí consultas cuánto tiempo lleva invertido.</p>
 
     <form class="panel" id="lookup" autocomplete="off">
       <h2>Tiempo invertido en una tarea o ticket</h2>
@@ -841,29 +835,8 @@ async function viewIntegraciones(root) {
     </form>
 
     <div class="panel">
-      <div class="page-head" style="margin-bottom:12px"><h2 style="margin:0">API keys</h2><button class="btn sm" id="new-key">+ Nueva API key</button></div>
-      <p class="muted" style="margin-top:0">Para que otros sistemas llamen a la API en tu nombre. Envíala en la cabecera <span class="mono">X-API-Key</span>.</p>
-      ${keys.length ? `<table><thead><tr><th>Nombre</th><th>Prefijo</th><th>Último uso</th><th></th></tr></thead><tbody>
-        ${keys.map((k) => `<tr>
-          <td>${esc(k.name)}</td><td class="mono">${esc(k.prefix)}…</td>
-          <td class="muted">${k.revoked_at ? "Revocada" : k.last_used_at ? fmtDateTime(k.last_used_at) : "Nunca"}</td>
-          <td class="right">${k.revoked_at ? "" : `<button class="btn danger-text sm" data-revoke="${k.id}">Revocar</button>`}</td></tr>`).join("")}
-      </tbody></table>` : `<p class="muted">Aún no tienes API keys.</p>`}
-    </div>
-
-    <div class="panel">
-      <div class="page-head" style="margin-bottom:12px"><h2 style="margin:0">Webhooks</h2><button class="btn sm" id="new-hook">+ Nuevo webhook</button></div>
-      <p class="muted" style="margin-top:0">Avisamos a tus sistemas cuando cambian las horas. Cada envío va firmado (<span class="mono">X-Timetrack-Signature</span>).</p>
-      ${hooks.length ? `<table><thead><tr><th>URL</th><th>Eventos</th><th>Estado</th><th></th></tr></thead><tbody>
-        ${hooks.map((h) => `<tr>
-          <td class="mono" style="word-break:break-all">${esc(h.url)}</td>
-          <td style="font-size:12.5px">${h.events.map((e) => esc((EVENTS.find((x) => x[0] === e) || [e, e])[1])).join(", ")}</td>
-          <td>${h.active ? `<span class="chip money">Activo</span>` : `<span class="chip">Pausado</span>`}</td>
-          <td class="right" style="white-space:nowrap">
-            <button class="btn ghost sm" data-deliveries="${h.id}">Envíos</button>
-            <button class="btn ghost sm" data-toggle-hook="${h.id}" data-active="${h.active}">${h.active ? "Pausar" : "Activar"}</button>
-            <button class="btn danger-text sm" data-del-hook="${h.id}">Eliminar</button></td></tr>`).join("")}
-      </tbody></table>` : `<p class="muted">Aún no tienes webhooks.</p>`}
+      <h2>Conexión automática con otros sistemas</h2>
+      <p class="muted" style="margin:0">Las API keys y los webhooks para conectar el gestor de tareas y la tiquera necesitan un servidor. Llegarán en una próxima versión con Supabase Edge Functions; la base de datos ya está preparada para ello.</p>
     </div>`;
 
   $("#lookup").onsubmit = async (e) => {
@@ -882,75 +855,6 @@ async function viewIntegraciones(root) {
         : `<p class="muted">No hay horas registradas para <b>${esc(ref.provider)} · ${esc(ref.external_id)}</b>.</p>`;
     } catch { /* shown */ }
   };
-
-  $("#new-key").onclick = () => {
-    const m = openModal("Nueva API key", `
-      <form id="key-form"><label class="field">Nombre (para reconocerla)<input name="name" required maxlength="100" placeholder="p. ej. Tiquera de soporte"></label></form>`,
-      `<span></span><button class="btn" form="key-form">Crear</button>`);
-    $("#key-form", m).onsubmit = async (e) => {
-      e.preventDefault();
-      try {
-        const k = await attempt(() => api("POST", "/v1/api-keys", { name: e.target.elements.name.value.trim() }));
-        secretModal("API key creada", "Cópiala ahora: por seguridad no se volverá a mostrar.", k.key);
-      } catch { /* shown */ }
-    };
-  };
-  $$("[data-revoke]", root).forEach((b) => b.onclick = async () => {
-    if (!confirm("¿Revocar esta API key? Los sistemas que la usen dejarán de funcionar.")) return;
-    try { await attempt(() => api("DELETE", `/v1/api-keys/${b.dataset.revoke}`), "API key revocada"); route(); } catch { /* shown */ }
-  });
-
-  $("#new-hook").onclick = () => {
-    const m = openModal("Nuevo webhook", `
-      <form id="hook-form" class="form-grid">
-        <label class="field full">URL de destino (https)<input name="url" type="url" required placeholder="https://mi-tiquera.example.com/webhooks/horas"></label>
-        <div class="full"><div class="field" style="margin-bottom:6px">Eventos</div>
-          ${EVENTS.map(([k, t]) => `<label class="check" style="display:flex;margin:4px 0"><input type="checkbox" name="ev" value="${k}" ${k.startsWith("time_entry") ? "checked" : ""}> ${t} <span class="mono muted">${k}</span></label>`).join("")}
-        </div>
-      </form>`, `<span></span><button class="btn" form="hook-form">Crear</button>`);
-    $("#hook-form", m).onsubmit = async (e) => {
-      e.preventDefault();
-      const events = $$("input[name=ev]:checked", e.target).map((x) => x.value);
-      if (!events.length) return toast("Elige al menos un evento", "err");
-      try {
-        const h = await attempt(() => api("POST", "/v1/webhooks", { url: e.target.elements.url.value.trim(), events }));
-        secretModal("Webhook creado", "Usa este secreto para verificar la firma de cada envío. No se volverá a mostrar.", h.secret);
-      } catch { /* shown */ }
-    };
-  };
-  $$("[data-toggle-hook]", root).forEach((b) => b.onclick = async () => {
-    try { await attempt(() => api("PATCH", `/v1/webhooks/${b.dataset.toggleHook}`, { active: b.dataset.active !== "true" })); route(); } catch { /* shown */ }
-  });
-  $$("[data-del-hook]", root).forEach((b) => b.onclick = async () => {
-    if (!confirm("¿Eliminar este webhook y su historial de envíos?")) return;
-    try { await attempt(() => api("DELETE", `/v1/webhooks/${b.dataset.delHook}`), "Webhook eliminado"); route(); } catch { /* shown */ }
-  });
-  $$("[data-deliveries]", root).forEach((b) => b.onclick = () => deliveriesModal(b.dataset.deliveries));
-}
-
-function secretModal(title, note, secret) {
-  const m = openModal(title, `
-    <p class="muted" style="margin-top:0">${esc(note)}</p>
-    <div class="secret-box"><span class="mono" style="flex:1">${esc(secret)}</span><button class="btn sm secondary" id="copy-secret" type="button">Copiar</button></div>`,
-    `<span></span><button class="btn" data-done>Listo, ya la guardé</button>`);
-  $("#copy-secret", m).onclick = () => copy(secret);
-  $("[data-done]", m).onclick = () => { closeModal(); route(); };
-  m.addEventListener("close", () => route(), { once: true });
-}
-
-async function deliveriesModal(hookId) {
-  const list = await attempt(() => api("GET", `/v1/webhooks/${hookId}/deliveries?limit=50`));
-  const status = { succeeded: `<span class="chip money">Entregado</span>`, pending: `<span class="chip task">Pendiente</span>`, failed: `<span class="chip ticket">Fallido</span>` };
-  const m = openModal("Envíos recientes", list.length ? `
-    <table><thead><tr><th>Evento</th><th>Estado</th><th>Intentos</th><th></th></tr></thead><tbody>
-    ${list.map((d) => `<tr>
-      <td><span class="mono">${esc(d.event_type)}</span><div class="muted" style="font-size:12px">${fmtDateTime(d.created_at)}${d.last_error ? ` · ${esc(d.last_error)}` : ""}</div></td>
-      <td>${status[d.status] || esc(d.status)}</td><td class="num">${d.attempts}</td>
-      <td class="right">${d.status !== "succeeded" ? `<button class="btn ghost sm" data-retry="${d.id}">Reintentar</button>` : ""}</td></tr>`).join("")}
-    </tbody></table>` : `<p class="muted">Todavía no hay envíos.</p>`);
-  $$("[data-retry]", m).forEach((b) => b.onclick = async () => {
-    try { await attempt(() => api("POST", `/v1/webhooks/${hookId}/deliveries/${b.dataset.retry}/retry`), "Reintento programado"); deliveriesModal(hookId); } catch { /* shown */ }
-  });
 }
 
 boot();

@@ -32,7 +32,7 @@ jobs:
         run: python -m pytest -q
 
       - name: Comprobar sintaxis de la interfaz
-        run: node --check static/app.js
+        run: for f in static/*.js; do cp "$f" /tmp/check.mjs && node --check /tmp/check.mjs; done
 
   docker:
     runs-on: ubuntu-latest

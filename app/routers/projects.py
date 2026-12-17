@@ -44,8 +44,19 @@ async def list_projects(
 @router.post("", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
 async def create_project(body: ProjectCreate, user: CurrentUserDep, session: SessionDep):
     project = Project(owner_id=user.id, **body.model_dump())
-    project.members.append(ProjectMember(user_id=user.id, role="owner"))
     session.add(project)
+    await session.flush()
+    # In Postgres a trigger already adds the owner membership; insert it only if missing.
+    dialect = session.bind.dialect.name
+    if dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as dialect_insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert as dialect_insert
+    await session.execute(
+        dialect_insert(ProjectMember)
+        .values(project_id=project.id, user_id=user.id, role="owner", created_at=project.created_at)
+        .on_conflict_do_nothing(index_elements=["project_id", "user_id"])
+    )
     await session.commit()
     return _out(project, "owner")
 

@@ -28,14 +28,16 @@ Documentación interactiva (OpenAPI) en `/docs` fuera de producción.
 
 ## Interfaz web
 
-La API sirve también la aplicación para el equipo en `/` (HTML, CSS y JS sin compilación, en [static/](static/)):
+La aplicación para el equipo está en [static/](static/): HTML, CSS y JS sin compilación. Se publica en GitHub Pages y habla directamente con Supabase.
 
 - **Registro**: temporizador con descripción, proyecto, facturable y vínculo a tarea/ticket; registros manuales; lista de los últimos 14 días agrupada por día.
 - **Proyectos**: crear, editar, archivar y gestionar el equipo.
 - **Reportes**: por proyecto, día, tarea/ticket o persona, con exportación a CSV.
-- **Integraciones**: consulta de tiempo por ticket, API keys y webhooks con historial de envíos.
+- **Integraciones**: consulta del tiempo invertido por tarea o ticket.
 
-Inicio de sesión: con `SUPABASE_URL` y `SUPABASE_PUBLISHABLE_KEY` definidos, usa correo y contraseña de Supabase Auth. En modo demo (`.venv/bin/python demo.py`) ofrece entrar como usuarios de prueba; ese modo nunca se activa con `ENVIRONMENT=production`.
+Inicio de sesión: correo y contraseña de Supabase Auth. Incluye aceptar invitaciones y recuperar la contraseña.
+
+Para probarla en local, sirve la carpeta con `python3 -m http.server 8002 --directory static` y abre `http://127.0.0.1:8002/`. El antiguo modo demo (`demo.py`) solo sirve ya para explorar la API en `/docs`.
 
 ## Puesta en marcha
 
@@ -109,7 +111,25 @@ def verify(secret: str, header: str, body: bytes, tolerance=300) -> bool:
 
 Los envíos fallidos se reintentan hasta 8 veces, de 30 s a 6 h entre intentos. Se consultan en `GET /v1/webhooks/{id}/deliveries` y se reenvían con `POST .../retry`.
 
-## Despliegue (GitHub + Render + Supabase)
+## Publicación en GitHub Pages (recomendada)
+
+La interfaz ([static/](static/)) es estática y habla **directamente con Supabase**: no necesita servidor. Los permisos están en la base de datos como políticas RLS ([supabase/migrations/20261217010000_direct_client_access.sql](supabase/migrations/20261217010000_direct_client_access.sql)), probadas con usuarios simulados.
+
+- Cada `push` a `main` que toque `static/` publica la web con [.github/workflows/pages.yml](.github/workflows/pages.yml).
+- La URL es `https://<usuario>.github.io/timetrack/`.
+- [static/config.js](static/config.js) lleva la URL del proyecto y la clave **publicable** de Supabase. Ambas son públicas por diseño; nunca pongas ahí la `service_role`.
+
+Configuración única en Supabase (dashboard):
+
+1. *Project Settings → Data API → Exposed schemas*: añade `timetrack`. **No** añadas `timetrack_private`.
+2. *Authentication → URL Configuration*: pon la URL de Pages como **Site URL** y añádela a **Redirect URLs**. Así funcionan los enlaces de invitación y de cambio de contraseña.
+3. *Authentication → Users*: invita a cada persona. Si solo entra tu equipo, desactiva *Allow new users to sign up*.
+
+Con esta modalidad, las API keys y los webhooks quedan pendientes: necesitan código en servidor, por ejemplo Supabase Edge Functions. La API FastAPI de este repositorio sigue disponible para ese fin.
+
+## Despliegue de la API (opcional: GitHub + Render + Supabase)
+
+Solo hace falta para las integraciones servidor a servidor (API keys y webhooks).
 
 El repositorio puede ser privado: la aplicación será pública igualmente.
 
