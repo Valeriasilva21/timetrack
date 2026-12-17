@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.pytest_cache/
+demo.db
+.demo_secret
+demo_token.txt
+*.egg-info/

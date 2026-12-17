@@ -1,0 +1,26 @@
+# Blueprint de Render: en el dashboard, New → Blueprint → elige este repositorio.
+# Las variables con sync: false se piden al crear el servicio (son secretos o datos de tu proyecto).
+services:
+  - type: web
+    name: timetrack
+    runtime: docker
+    plan: free            # cámbialo a starter o superior para producción real (el free se duerme)
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health/ready
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        sync: false       # postgresql+asyncpg://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:6543/postgres
+      - key: DB_POOLER_MODE
+        value: transaction
+      - key: SUPABASE_URL
+        sync: false       # https://<ref>.supabase.co
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false       # clave publicable (anon). NUNCA la service_role
+      - key: WEBHOOK_ALLOW_HTTP
+        value: "false"
+      - key: WEBHOOK_DISPATCHER_ENABLED
+        value: "true"

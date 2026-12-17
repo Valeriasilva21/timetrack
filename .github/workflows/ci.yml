@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements.lock
+
+      - name: Instalar dependencias
+        run: pip install -c requirements.lock -e ".[dev]"
+
+      - name: Tests
+        run: python -m pytest -q
+
+      - name: Comprobar sintaxis de la interfaz
+        run: node --check static/app.js
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construir la imagen
+        run: docker build -t timetrack:ci .
+      # Sin base de datos: /health no la toca, así que basta para comprobar que la imagen arranca.
+      - name: Arranca y responde /health
+        run: |
+          docker run -d --name tt -p 8000:8000 \
+            -e DATABASE_URL="postgresql+asyncpg://ci:ci@127.0.0.1:5999/none" \
+            -e SUPABASE_URL="https://example.supabase.co" \
+            -e WEBHOOK_DISPATCHER_ENABLED=false \
+            timetrack:ci
+          for i in $(seq 1 20); do
+            curl -fsS http://127.0.0.1:8000/health && exit 0
+            sleep 1
+          done
+          docker logs tt
+          exit 1

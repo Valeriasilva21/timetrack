@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Timetrack · Registro de horas</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='17' r='12' fill='%232f5bea'/><path d='M16 10v7l5 3' stroke='white' stroke-width='3' fill='none' stroke-linecap='round'/></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="/app.css?v=2">
+</head>
+<body>
+  <!-- Login -->
+  <section id="login" class="login" hidden>
+    <div class="login-card">
+      <div class="brand big"><span class="logo"></span>Timetrack</div>
+      <p class="muted">Registro de horas de tu equipo</p>
+      <div id="login-body"></div>
+      <p id="login-error" class="error" hidden></p>
+    </div>
+  </section>
+
+  <!-- App -->
+  <div id="shell" class="shell" hidden>
+    <aside class="sidebar">
+      <div class="brand"><span class="logo"></span>Timetrack</div>
+      <nav>
+        <a href="#/registro" data-route="registro"><span class="ico">⏱</span>Registro</a>
+        <a href="#/proyectos" data-route="proyectos"><span class="ico">▦</span>Proyectos</a>
+        <a href="#/reportes" data-route="reportes"><span class="ico">▤</span>Reportes</a>
+        <a href="#/integraciones" data-route="integraciones"><span class="ico">⇄</span>Integraciones</a>
+      </nav>
+      <div class="sidebar-foot">
+        <div id="who" class="who"></div>
+        <button id="logout" class="btn ghost sm">Cerrar sesión</button>
+      </div>
+    </aside>
+    <main id="view" class="view" tabindex="-1"></main>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <dialog id="modal" class="modal"></dialog>
+
+  <script type="module" src="/app.js?v=2"></script>
+</body>
+</html>
