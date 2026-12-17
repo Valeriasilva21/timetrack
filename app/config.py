@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     # "direct" otherwise.
     db_pooler_mode: Literal["transaction", "session", "direct"] = "transaction"
     db_echo: bool = False
+    # Postgres schema that holds the tables (see supabase/migrations). Ignored on SQLite.
+    db_schema: str = Field(default="timetrack", pattern=r"^[a-z_][a-z0-9_]{0,62}$")
 
     # Supabase Auth
     supabase_url: str | None = None

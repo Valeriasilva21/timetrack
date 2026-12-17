@@ -25,6 +25,8 @@ def init_engine(settings: Settings) -> AsyncEngine:
             connect_args["statement_cache_size"] = 0
             connect_args["prepared_statement_cache_size"] = 0
         kwargs.update(pool_pre_ping=True, pool_size=5, max_overflow=10)
+        # Models are schema-less; every statement is routed to the configured schema.
+        kwargs["execution_options"] = {"schema_translate_map": {None: settings.db_schema}}
     _engine = create_async_engine(settings.database_url, connect_args=connect_args, **kwargs)
     if _engine.dialect.name == "sqlite":
         # Local/demo/test only: SQLite needs foreign keys switched on per connection.

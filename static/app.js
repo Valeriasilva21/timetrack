@@ -1,6 +1,6 @@
 // Timetrack web UI. Plain ES modules, no build step. Talks only to this API.
 
-const SUPABASE_JS = "https://esm.sh/@supabase/supabase-js@2.45.4";
+const SUPABASE_JS = "https://esm.sh/@supabase/supabase-js@2.120.1";
 const $ = (sel, root = document) => root.querySelector(sel);
 const svg = (d, extra = "") => `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
 const ICON = {

@@ -23,7 +23,8 @@ Documentación interactiva (OpenAPI) en `/docs` fuera de producción.
 - **Errores uniformes**: `{"error": {"code", "message", "details", "request_id"}}`, y cabecera `X-Request-ID` en cada respuesta.
 - **Webhooks fiables** (patrón outbox): el evento se guarda en la misma transacción que el cambio y se reintenta con backoff exponencial.
 - **Autorización por recurso**: los recursos ajenos devuelven 404, sin revelar que existen. El dueño del proyecto puede ver, pero no editar, las horas de su equipo.
-- **Tablas cerradas a la Data API de Supabase**: RLS activado sin políticas y permisos revocados a `anon`/`authenticated`. Esta API es la única puerta de entrada.
+- **Esquema propio `timetrack`**: puede convivir con otras apps en el mismo proyecto Supabase sin tocar sus tablas (se elige con `DB_SCHEMA`).
+- **Tablas cerradas a la Data API de Supabase**: el esquema no da permisos a `anon`/`authenticated` y RLS está activado sin políticas. Esta API es la única puerta de entrada.
 
 ## Interfaz web
 

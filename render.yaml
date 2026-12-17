@@ -5,7 +5,7 @@ services:
     name: timetrack
     runtime: docker
     plan: free            # cámbialo a starter o superior para producción real (el free se duerme)
-    region: oregon
+    region: ohio          # cerca de Supabase (us-east-2)
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health/ready
     autoDeploy: true
@@ -16,6 +16,8 @@ services:
         sync: false       # postgresql+asyncpg://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:6543/postgres
       - key: DB_POOLER_MODE
         value: transaction
+      - key: DB_SCHEMA
+        value: timetrack
       - key: SUPABASE_URL
         sync: false       # https://<ref>.supabase.co
       - key: SUPABASE_PUBLISHABLE_KEY
