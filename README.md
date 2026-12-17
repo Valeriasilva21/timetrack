@@ -111,6 +111,18 @@ def verify(secret: str, header: str, body: bytes, tolerance=300) -> bool:
 
 Los envíos fallidos se reintentan hasta 8 veces, de 30 s a 6 h entre intentos. Se consultan en `GET /v1/webhooks/{id}/deliveries` y se reenvían con `POST .../retry`.
 
+## Conexión con novaFlow (SAP Workload Hub)
+
+Timetrack lee la planificación de [novaFlow](https://github.com/Valeriasilva21/sap-workload-hub). Las dos apps viven en el mismo proyecto de Supabase: novaFlow en el esquema `public` y Timetrack en `timetrack`. El flujo va en un solo sentido: Timetrack lee novaFlow y nunca escribe en él.
+
+- **Vincular la cuenta:** cada persona elige una vez quién es en novaFlow, en el panel *Planificado esta semana* de **Registro**. Se guarda en `timetrack.member_links`, y un integrante solo puede vincularse a una cuenta.
+- **Qué muestra el panel:** las asignaciones (`allocations`) de esa persona en la semana. Para cada interfaz enseña proyecto, tecnología, etapa y avance, las horas planificadas frente a las registradas, y la capacidad semanal.
+- **Botón Iniciar:** arranca el temporizador en esa interfaz.
+  - El registro queda vinculado como `novaflow · task · <id de la interfaz>`.
+  - La primera vez crea en Timetrack el proyecto espejo del de novaFlow, con la función `timetrack.hub_project_for`, y añade a la persona como miembro.
+  - Quien lo crea queda como dueño del proyecto y ve las horas del equipo en él.
+- **Detalle técnico:** [supabase/migrations/20261218000000_novaflow_bridge.sql](supabase/migrations/20261218000000_novaflow_bridge.sql).
+
 ## Publicación en GitHub Pages (recomendada)
 
 La interfaz ([static/](static/)) es estática y habla **directamente con Supabase**: no necesita servidor. Los permisos están en la base de datos como políticas RLS ([supabase/migrations/20261217010000_direct_client_access.sql](supabase/migrations/20261217010000_direct_client_access.sql)), probadas con usuarios simulados.

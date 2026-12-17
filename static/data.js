@@ -19,7 +19,11 @@ function fromSupabase(err) {
   const msg = err?.message || "Error";
   const c = err?.code;
   if (c === "23P01") return new ApiError(409, "time_overlap", msg);
-  if (c === "23505") return /running/.test(msg) ? new ApiError(409, "timer_running", msg) : new ApiError(409, "conflict", "Eso ya existe");
+  if (c === "23505") {
+    if (/running/.test(msg)) return new ApiError(409, "timer_running", msg);
+    if (/member_links_member_id/.test(msg)) return new ApiError(409, "member_taken", "Esa persona ya está vinculada a otra cuenta");
+    return new ApiError(409, "conflict", "Eso ya existe");
+  }
   if (c === "23514") return new ApiError(422, "invalid_range", "El rango de horas no es válido");
   if (c === "22007") return new ApiError(422, "future", "No se pueden registrar horas en el futuro");
   if (c === "42501" || /row-level security/i.test(msg)) return new ApiError(403, "forbidden", "No tienes permiso para esto (o el proyecto está archivado)");
@@ -176,6 +180,71 @@ export function createBackend(sb, userId) {
     };
   }
 
+
+  // ---------------------------------------------------------------- novaFlow
+  // novaFlow (SAP Workload Hub) lives in schema public of the same project.
+  // Timetrack only reads it.
+  const hub = sb; // default schema: public
+
+  async function myLink() {
+    return unwrap(await db.from("member_links").select("member_id").eq("user_id", userId).maybeSingle());
+  }
+
+  async function hubMe() {
+    const link = await myLink();
+    if (link) {
+      const m = unwrap(await hub.from("members").select("id,name,role,capacity").eq("id", link.member_id).maybeSingle());
+      return { linked: !!m, member: m, members: [] };
+    }
+    const members = unwrap(await hub.from("members").select("id,name,role").eq("active", true).order("name"));
+    return { linked: false, member: null, members };
+  }
+
+  async function hubWeek(weekStart) {
+    const link = await myLink();
+    if (!link) return { linked: false, items: [] };
+    const member = unwrap(await hub.from("members").select("id,name,capacity").eq("id", link.member_id).maybeSingle());
+    const allocs = unwrap(await hub.from("allocations")
+      .select("id,hours,integration_id,integrations(id,name,stage,progress,blocked,due_date,technology,project_id,projects(id,name,code,color))")
+      .eq("member_id", link.member_id).eq("week_start", weekStart));
+    // Hours logged this week per integration (my entries linked to novaFlow).
+    const start = new Date(`${weekStart}T00:00:00`);
+    const end = new Date(start); end.setDate(end.getDate() + 7);
+    const entries = unwrap(await db.from("time_entries")
+      .select("id,started_at,ended_at,duration_seconds,external_refs!inner(provider,kind,external_id)")
+      .eq("user_id", userId).eq("external_refs.provider", "novaflow").eq("external_refs.kind", "task")
+      .gte("started_at", start.toISOString()).lt("started_at", end.toISOString()));
+    const now = Date.now();
+    const logged = new Map();
+    let running = null;
+    for (const e of entries) {
+      const secs = e.duration_seconds ?? Math.max(0, Math.floor((now - new Date(e.started_at).getTime()) / 1000));
+      for (const r of e.external_refs) {
+        logged.set(r.external_id, (logged.get(r.external_id) || 0) + secs);
+        if (!e.ended_at) running = r.external_id;
+      }
+    }
+    const items = allocs.filter((a) => a.integrations).map((a) => ({
+      allocation_id: a.id,
+      planned_hours: Number(a.hours),
+      logged_seconds: logged.get(a.integration_id) || 0,
+      running: running === a.integration_id,
+      integration: a.integrations,
+      project: a.integrations.projects,
+    })).sort((x, y) => (x.project?.name || "").localeCompare(y.project?.name || "") || x.integration.name.localeCompare(y.integration.name));
+    return { linked: true, member, week_start: weekStart, items };
+  }
+
+  async function hubStart(integrationId, billable) {
+    const it = unwrap(await hub.from("integrations").select("id,name,project_id").eq("id", integrationId).single());
+    const projectId = unwrap(await db.rpc("hub_project_for", { p_hub_project: it.project_id }));
+    const running = await runningEntry();
+    if (running) await stopTimer({});
+    return insertEntry({ project_id: projectId, description: it.name, billable: !!billable,
+      started_at: new Date().toISOString() },
+      [{ provider: "novaflow", kind: "task", external_id: it.id, title: it.name }]);
+  }
+
   // ---------------------------------------------------------------- router
   const routes = [
     ["GET", /^\/v1\/projects$/, (m, p) => listProjects(p.get("include_archived") === "true")],
@@ -211,6 +280,14 @@ export function createBackend(sb, userId) {
       unwrap(await db.from("external_refs").insert({ ...cleanRef(b), time_entry_id: m[1] }).select().single())],
     ["DELETE", /^\/v1\/time-entries\/([\w-]+)\/external-refs\/([\w-]+)$/, async (m) => {
       unwrap(await db.from("external_refs").delete().eq("id", m[2]).eq("time_entry_id", m[1])); return null; }],
+
+    ["GET", /^\/v1\/hub\/me$/, () => hubMe()],
+    ["POST", /^\/v1\/hub\/link$/, async (m, p, b) => {
+      unwrap(await db.from("member_links").insert({ user_id: userId, member_id: b.member_id })); return hubMe(); }],
+    ["DELETE", /^\/v1\/hub\/link$/, async () => {
+      unwrap(await db.from("member_links").delete().eq("user_id", userId)); return null; }],
+    ["GET", /^\/v1\/hub\/week$/, (m, p) => hubWeek(p.get("start"))],
+    ["POST", /^\/v1\/hub\/start$/, (m, p, b) => hubStart(b.integration_id, b.billable)],
 
     ["GET", /^\/v1\/reports\/summary$/, (m, p) => summary(p)],
     ["GET", /^\/v1\/external\/([^/]+)\/([^/]+)\/([^/]+)\/time$/, (m) =>

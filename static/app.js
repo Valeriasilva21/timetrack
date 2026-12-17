@@ -1,7 +1,7 @@
 // Timetrack web UI. Plain ES modules, no build step. Talks directly to Supabase
 // (see data.js); access rules are enforced by RLS in the database.
-import { CONFIG } from "./config.js";
-import { ApiError, createBackend } from "./data.js";
+import { CONFIG } from "./config.js?v=7";
+import { ApiError, createBackend } from "./data.js?v=7";
 
 const SUPABASE_JS = "https://esm.sh/@supabase/supabase-js@2.120.1";
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -384,12 +384,14 @@ async function viewRegistro(root) {
         <div class="meter" role="meter" aria-label="Porcentaje facturable" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${billPct}"><span style="width:${billPct}%"></span></div>
       </div>
     </section>
+    <section id="hub" aria-label="Planificado en novaFlow"></section>
     <div id="entries">${entriesHtml(entries)}</div>
     ${list.total > entries.length ? `<p class="muted">Mostrando los ${entries.length} registros más recientes de las últimas 2 semanas.</p>` : ""}`;
 
   $("#add-manual").onclick = () => state.projects.length ? entryModal(null) : toast("Crea un proyecto primero", "err");
   bindTimer(root);
   bindEntries(root, entries);
+  renderHub($("#hub", root)).catch((err) => { const el = $("#hub"); if (el) el.innerHTML = `<div class="panel error">${esc(errorText(err))}</div>`; });
   tickRegistro();
   state.tick = setInterval(tickRegistro, 1000);
 }
@@ -407,6 +409,96 @@ function tickRegistro() {
   if (new Date(r.started_at) >= reg.weekStart) set("#stat-week", fmtHM(reg.weekBase + secs));
   document.title = `${fmtClock(secs)} · Timetrack`;
 }
+
+
+// ------------------------------------------------------------------ novaFlow
+const STAGES = { backlog: "Backlog", design: "Diseño", build: "Construcción", test: "Pruebas", deploy: "Despliegue", changes: "Cambios" };
+
+async function renderHub(el, offset = 0) {
+  if (!el) return;
+  const me = await api("GET", "/v1/hub/me");
+  if (!me.linked) {
+    el.innerHTML = `
+      <form class="panel hub-link" id="hub-link">
+        <div>
+          <h2>Conecta tu semana de novaFlow</h2>
+          <p class="muted">Elige quién eres en novaFlow y aquí verás las horas que tienes planificadas en cada interfaz, con un botón para empezar a registrarlas.</p>
+        </div>
+        <div class="row">
+          <label class="sr-only" for="hub-member">Integrante de novaFlow</label>
+          <select id="hub-member" name="member_id" required>
+            <option value="">Selecciona tu nombre…</option>
+            ${me.members.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}${m.role ? ` · ${esc(m.role)}` : ""}</option>`).join("")}
+          </select>
+          <button class="btn">Conectar</button>
+        </div>
+      </form>`;
+    $("#hub-link").onsubmit = async (e) => {
+      e.preventDefault();
+      try { await attempt(() => api("POST", "/v1/hub/link", { member_id: e.target.elements.member_id.value }), "Conectado con novaFlow"); renderHub(el); } catch { /* shown */ }
+    };
+    return;
+  }
+  const ws = new Date(reg.weekStart); ws.setDate(ws.getDate() + offset * 7);
+  const week = await api("GET", `/v1/hub/week?start=${dateInput(ws)}`);
+  const wEnd = new Date(ws); wEnd.setDate(wEnd.getDate() + 6);
+  const dm = (d) => d.toLocaleDateString("es", { day: "numeric", month: "short" });
+  const title = offset === 0 ? "Planificado esta semana" : offset === -1 ? "Planificado la semana pasada" : `Planificado ${dm(ws)} – ${dm(wEnd)}`;
+  const planned = week.items.reduce((a, x) => a + x.planned_hours, 0);
+  const logged = week.items.reduce((a, x) => a + x.logged_seconds, 0);
+  const cap = Number(week.member?.capacity) || 40;
+  const pct = (sec, h) => h ? Math.min(100, Math.round((sec / 3600 / h) * 100)) : 0;
+  el.innerHTML = `
+    <div class="panel hub">
+      <div class="hub-head">
+        <div>
+          <h2>${title} <span class="muted">· novaFlow</span></h2>
+          <p class="muted">${esc(week.member?.name || "")} · <span class="num">${fmtH(planned)}</span> planificadas de <span class="num">${fmtH(cap)}</span> de capacidad · registradas <span class="num">${fmtHM(logged)}</span></p>
+        </div>
+        <div class="hub-nav">
+          <button class="btn ghost sm" type="button" data-hub-week="-1" aria-label="Semana anterior">‹</button>
+          <button class="btn ghost sm" type="button" data-hub-week="0" ${offset === 0 ? "disabled" : ""}>Esta semana</button>
+          <button class="btn ghost sm" type="button" data-hub-week="1" aria-label="Semana siguiente">›</button>
+          <button class="btn ghost sm" type="button" id="hub-unlink">Cambiar persona</button>
+        </div>
+      </div>
+      ${week.items.length ? `<ul class="hub-list">${week.items.map((x) => {
+        const p = pct(x.logged_seconds, x.planned_hours);
+        const over = x.planned_hours && x.logged_seconds / 3600 > x.planned_hours;
+        return `
+        <li class="hub-item ${x.running ? "is-running" : ""}">
+          <span class="dot" style="background:${esc(hubColor(x.project?.color))}" aria-hidden="true"></span>
+          <div class="hub-main">
+            <div class="hub-title">${esc(x.integration.name)}${x.integration.blocked ? ` <span class="hub-tag warn">Bloqueada</span>` : ""}</div>
+            <div class="muted hub-meta">${esc(x.project?.name || "")} · ${esc(x.integration.technology)} · ${esc(STAGES[x.integration.stage] || x.integration.stage)} · ${x.integration.progress}% avance</div>
+            <div class="meter ${over ? "over" : ""}" role="meter" aria-label="Horas registradas sobre planificadas" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}"><span style="width:${p}%"></span></div>
+          </div>
+          <div class="hub-hours num"><b>${fmtHM(x.logged_seconds)}</b><span class="muted"> / ${fmtH(x.planned_hours)}</span></div>
+          ${x.running
+            ? `<span class="hub-tag live">En marcha</span>`
+            : offset !== 0 ? `<span></span>` : `<button class="btn secondary sm" type="button" data-hub-start="${esc(x.integration.id)}" aria-label="Iniciar temporizador en ${esc(x.integration.name)}">${ICON.play}<span>Iniciar</span></button>`}
+        </li>`; }).join("")}</ul>`
+      : `<p class="muted" style="margin:0">No tienes horas planificadas en novaFlow para ${offset === 0 ? "esta semana" : "esa semana"}. Se cargan en novaFlow → Mi Semana.</p>`}
+    </div>`;
+  $$("[data-hub-week]", el).forEach((b) => b.onclick = () => {
+    const d = Number(b.dataset.hubWeek);
+    renderHub(el, d === 0 ? 0 : offset + d).catch((err) => toast(errorText(err), "err"));
+  });
+  $("#hub-unlink").onclick = async () => {
+    try { await attempt(() => api("DELETE", "/v1/hub/link")); renderHub(el); } catch { /* shown */ }
+  };
+  $$("[data-hub-start]", el).forEach((b) => b.onclick = async () => {
+    b.disabled = true;
+    try {
+      await attempt(() => api("POST", "/v1/hub/start", { integration_id: b.dataset.hubStart, billable: true }), "Temporizador iniciado");
+      route();
+    } catch { b.disabled = false; }
+  });
+}
+
+const fmtH = (h) => `${Number(h).toLocaleString("es", { maximumFractionDigits: 1 })} h`;
+const HUB_COLORS = { blue: "#2563eb", teal: "#0d9488", violet: "#7c3aed", amber: "#d97706", rose: "#e11d48", cyan: "#0891b2", indigo: "#4f46e5", orange: "#ea580c", emerald: "#059669", sky: "#0284c7", slate: "#475569", green: "#16a34a", red: "#dc2626", purple: "#9333ea", pink: "#db2777", fuchsia: "#c026d3", lime: "#65a30d", yellow: "#ca8a04" };
+const hubColor = (name) => HUB_COLORS[name] || "#475467";
 
 function startOfWeek(d) {
   const x = new Date(d); const day = (x.getDay() + 6) % 7; // Monday = 0
